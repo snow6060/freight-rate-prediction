@@ -1,0 +1,26 @@
+# Python virtual environment
+.venv/
+
+# Python cache and Jupyter checkpoints
+__pycache__/
+.ipynb_checkpoints/
+
+# Dataset contents; keep the placeholder
+data/*
+!data/.gitkeep
+
+# Generated experiment and scoring results
+scorer_results/
+
+# Intermediate output files
+outputs/*
+
+# Serialized model artifacts
+*.pkl
+*.joblib
+
+# Local environment variables
+.env
+
+# Keep final report PDFs tracked
+!reports/*.pdf
