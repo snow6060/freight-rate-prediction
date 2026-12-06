@@ -102,5 +102,3 @@ docker run --rm `
   --december-predictions /app/artifacts/december_predictions.csv `
   --output-dir /app/artifacts/scorer_results
 ```
-
-
