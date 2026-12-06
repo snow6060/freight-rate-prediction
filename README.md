@@ -2,109 +2,124 @@
 
 ## Overview
 
-TODO: Describe the freight rate prediction project, goals, and expected outputs.
+This project predicts posted freight rates for future loads. It uses an expanding
+time-based validation strategy and trains a LightGBM rate-per-mile model. The final
+feature preset omits `market_index` and `quote_signal` because their behavior shifted
+between development and validation data.
 
-## Repo layout
+## Repository layout
 
 ```text
-.
-|-- data/
-|-- reports/
-|-- scorer_results/
-|-- outputs/
-|-- README.md
-|-- requirements.txt
-|-- requirements-dev.txt
-|-- score.py
-|-- Dockerfile
-|-- dagger/
-`-- TODO
+data/          Local input data (not committed)
+notebooks/     Exploratory analysis
+reports/       Final report
+src/           Data, features, models, validation, and prediction code
+tests/         Automated tests
+outputs/       Intermediate validation results (not committed)
+scorer_results/Generated score chart (not committed)
+score.py       Submission file validator and chart generator
+Dockerfile     Reproducible inference and scoring environment
 ```
-
-TODO: Update this layout after the project structure is finalized.
 
 ## Setup
 
-Use PowerShell 7:
+Use Python 3.12 and PowerShell:
 
 ```powershell
-py -m venv .venv
-.\\.venv\\Scripts\\Activate.ps1
+py -3.12 -m venv .venv
+.\.venv\Scripts\Activate.ps1
 python -m pip install --upgrade pip
 python -m pip install -r requirements-dev.txt
 ```
 
-TODO: Document Python version, OS prerequisites, environment variables, and any optional setup steps.
+Place the provided files in `data/`:
 
-## Data placement
+- `train-test.csv` (also accepts `train_test.csv`)
+- `validation.csv`
+- `validation-predictions-template.csv` (also accepts `validation_predictions_template.csv`)
+- `december-chart-inputs.csv` (also accepts `december_chart_inputs.csv`)
 
-Place the project data under `data/`:
+Input data is excluded from Git and from the Docker image.
 
-- `data/train_test.csv`
-- `data/validation.csv`
-- `data/validation_predictions_template.csv`
-- `data/december_chart_inputs.csv`
+## Run locally
 
-TODO: Replace or reconcile these names with the final dataset paths and add data schema details.
-
-TODO: Document data download or generation steps if applicable.
-
-## How to run
-
-### Train
+Run the time-fold model matrix and feature stability checks:
 
 ```powershell
-TODO: python train.py --TODO
+python -m src.cv --matrix
+python -m src.cv --shift
+python -m src.cv --cities drop_flagged
+python -m src.cv --leakage drop_flagged
 ```
 
-TODO: Describe training inputs, model artifacts, parameters, and output locations.
-
-### Predict
+Generate both final prediction files. The model is refit on all development rows using
+the final feature preset. December inputs omit coordinates, so city coordinate medians
+are derived from the development data; the provided input file is not modified.
 
 ```powershell
-TODO: python predict.py --TODO
+python -m src.predict
 ```
 
-TODO: Describe validation and December prediction inputs and output files.
-
-### Score
+This writes `validation_predictions.csv` and `december_predictions.csv` in the
+repository root. Validate them and create the December chart:
 
 ```powershell
-python score.py --predictions validation_predictions.csv --december-predictions data/december_chart_inputs.csv
+python score.py --predictions validation_predictions.csv --december-predictions december_predictions.csv
 ```
 
-TODO: Document the meaning of the score outputs and the generated chart location.
+The chart is written to `scorer_results/candidate_december.png`. Spotter calculates
+final validation metrics after submission.
 
-## Validation approach
+## Validation summary
 
-TODO: Describe the train/validation split, cross-validation strategy, metrics, baseline comparisons, leakage prevention, and final model selection.
+The feature ablation's lowest mean clean MAE was `mi0_q1_geo1` ($58.32). The final
+preset is `mi0_q0_geo1` (mean clean MAE $78.67; fold clean MAEs $141.90, $52.13, and
+$41.98), chosen to avoid the observed `quote_signal` shift. Adversarial validation
+distinguished development from validation inputs with AUC 0.846.
 
-TODO: Record validation results in a summary table.
+Across five seeded city holdouts, mean clean MAE was $45.57 and mean all-row MAE was
+$111.53. The final validation labels are unavailable locally, so these results are
+development diagnostics, not a measured score on the November-December loads.
 
-## Docker/Dagger usage
+## Docker
 
-TODO: Document Docker build and run commands.
+Install Docker Desktop with Linux containers enabled. From the repository root, build
+the image:
 
 ```powershell
-TODO: docker build ...
-TODO: docker run ...
+docker build -t freight-rate-prediction:latest .
+$project = (Get-Location).Path
 ```
 
-TODO: Document Dagger setup and pipeline commands.
+Run final prediction generation. The data directory is mounted read-only, and the
+repository root is mounted separately for the generated files:
 
 ```powershell
-TODO: dagger call ...
+docker run --rm `
+  --mount "type=bind,source=${project}\data,target=/app/data,readonly" `
+  --mount "type=bind,source=${project},target=/app/artifacts" `
+  freight-rate-prediction:latest `
+  --predictions /app/artifacts/validation_predictions.csv `
+  --december-predictions /app/artifacts/december_predictions.csv
 ```
 
-## Time log summary
+Run the scorer in the same image:
 
-| Activity | Time spent | Notes |
-|---|---:|---|
-| TODO: Discovery and data review | TODO | TODO |
-| TODO: Data preparation | TODO | TODO |
-| TODO: Feature engineering | TODO | TODO |
-| TODO: Model training | TODO | TODO |
-| TODO: Validation | TODO | TODO |
-| TODO: Prediction outputs | TODO | TODO |
-| TODO: Scoring and reporting | TODO | TODO |
-| **Total** | **TODO** |  |
+```powershell
+docker run --rm `
+  --mount "type=bind,source=${project}\data,target=/app/data,readonly" `
+  --mount "type=bind,source=${project},target=/app/artifacts" `
+  --entrypoint python `
+  freight-rate-prediction:latest `
+  score.py `
+  --predictions /app/artifacts/validation_predictions.csv `
+  --december-predictions /app/artifacts/december_predictions.csv `
+  --output-dir /app/artifacts/scorer_results
+```
+
+Dagger is not configured in this repository; Docker is the supported container
+workflow.
+
+## Time log
+
+Task durations were not tracked, so no time estimates are reported here.

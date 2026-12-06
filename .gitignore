@@ -3,6 +3,7 @@
 
 # Python cache and Jupyter checkpoints
 __pycache__/
+.pytest_cache/
 .ipynb_checkpoints/
 
 # Dataset contents; keep the placeholder
@@ -11,9 +12,11 @@ data/*
 
 # Generated experiment and scoring results
 scorer_results/
+december_predictions.csv
 
 # Intermediate output files
 outputs/*
+!outputs/.gitkeep
 
 # Serialized model artifacts
 *.pkl
