@@ -81,13 +81,13 @@ class NoiseFlagger:
         self._global_median = global_median
         return self
 
-    def transform(self, df: pd.DataFrame) -> pd.Series:
-        """Apply fitted training bins and medians to label rows as high, low, or ok."""
+    def expected_rate_per_mile(self, df: pd.DataFrame) -> pd.Series:
+        """Return fitted expected rate per mile for each row."""
         edges, bin_medians, equipment_medians, global_median = self._fitted_parameters()
-        check_schema(df, ["equipment", "distance", "posted_rate"])
+        check_schema(df, ["equipment", "distance"])
 
         distance_bins = pd.cut(df["distance"], bins=edges, include_lowest=True)
-        expected = pd.Series(
+        return pd.Series(
             [
                 bin_medians.get(
                     (equipment, distance_bin),
@@ -99,7 +99,13 @@ class NoiseFlagger:
             ],
             index=df.index,
             dtype=float,
+            name="expected_rate_per_mile",
         )
+
+    def transform(self, df: pd.DataFrame) -> pd.Series:
+        """Apply fitted training bins and medians to label rows as high, low, or ok."""
+        check_schema(df, ["equipment", "distance", "posted_rate"])
+        expected = self.expected_rate_per_mile(df)
         rate_per_mile = df["posted_rate"] / df["distance"]
         ratio = rate_per_mile / expected
         labels = np.select(
