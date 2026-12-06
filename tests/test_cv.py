@@ -95,6 +95,48 @@ def test_run_matrix_writes_long_results_and_prints_summary(tmp_path, monkeypatch
     assert pd.read_csv(tmp_path / "cv_results.csv").shape[0] == 12
 
 
+def test_run_ablation_writes_all_feature_combinations(tmp_path, monkeypatch):
+    captured_options = []
+
+    class _AblationModel(_ConstantModel):
+        def __init__(self, noise_treatment, feature_options=None):
+            super().__init__()
+            captured_options.append((noise_treatment, feature_options.copy()))
+
+    monkeypatch.setattr(cv, "OUTPUT_DIR", tmp_path)
+    monkeypatch.setattr(cv, "LGBMRateModel", _AblationModel)
+
+    results = cv.run_ablation(_daily_frame())
+
+    assert len(results) == 27
+    assert results["model"].nunique() == 9
+    assert set(results["model"]) == {
+        "baseline",
+        "mi1_q1_geo1",
+        "mi1_q1_geo0",
+        "mi1_q0_geo1",
+        "mi1_q0_geo0",
+        "mi0_q1_geo1",
+        "mi0_q1_geo0",
+        "mi0_q0_geo1",
+        "mi0_q0_geo0",
+    }
+    assert len(captured_options) == 24
+    assert {treatment for treatment, _ in captured_options} == {"drop_flagged"}
+    assert len({tuple(sorted(options.items())) for _, options in captured_options}) == 8
+    assert results["clean_bias_pct"].eq(0.0).all()
+    assert (tmp_path / "ablation_results.csv").is_file()
+    assert pd.read_csv(tmp_path / "ablation_results.csv").shape[0] == 27
+
+
+def test_model_factory_can_select_final_feature_preset():
+    model = cv._model_factory("drop_flagged", "final")()
+
+    assert model.feature_preset == "final"
+    assert model.feature_options["use_market_index"] is False
+    assert model.feature_options["use_quote_signal"] is False
+
+
 def test_city_holdout_writes_results_and_leakage_demo_returns_both_splits(
     tmp_path,
     monkeypatch,
