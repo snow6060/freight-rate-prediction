@@ -197,6 +197,49 @@ def test_transform_without_coordinates_omits_coordinate_features():
     ]
 
 
+def test_feature_options_add_quote_and_omit_disabled_features():
+    training = _training_frame().drop(columns="market_index")
+    frame = _transform_frame().drop(
+        columns=[
+            "market_index",
+            "pickup_lat",
+            "pickup_lon",
+            "delivery_lat",
+            "delivery_lon",
+        ]
+    )
+    features = FeatureBuilder(
+        use_coordinates=False,
+        use_market_index=False,
+        use_quote_signal=True,
+        use_day_of_week=False,
+    ).fit(training).transform(frame)
+
+    assert features.columns.tolist() == [
+        "weight_was_negative",
+        "weight_at_cap",
+        "weight_missing",
+        "weight",
+        "quote_signal",
+        "distance",
+        "log_distance",
+        "equipment",
+    ]
+    assert features["quote_signal"].tolist() == list(range(8))
+    assert "market_index" not in features
+    assert "market_index_missing" not in features
+    assert "day_of_week" not in features
+    assert "haversine_miles" not in features
+
+
+def test_quote_signal_must_be_present_and_finite():
+    frame = _transform_frame()
+    frame.loc[0, "quote_signal"] = np.nan
+
+    with pytest.raises(ValueError, match="quote_signal"):
+        FeatureBuilder(use_quote_signal=True).fit(_training_frame()).transform(frame)
+
+
 def test_transform_requires_market_index_and_known_equipment():
     builder = FeatureBuilder(use_coordinates=False).fit(_training_frame())
     frame = _transform_frame().drop(columns=["market_index"])

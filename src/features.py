@@ -41,15 +41,27 @@ def haversine_miles(
 class FeatureBuilder:
     """Fit training-only imputers and build ordered model features."""
 
-    def __init__(self, use_coordinates: bool = True) -> None:
+    def __init__(
+        self,
+        use_coordinates: bool = True,
+        use_market_index: bool = True,
+        use_quote_signal: bool = False,
+        use_day_of_week: bool = True,
+    ) -> None:
         self.use_coordinates = use_coordinates
+        self.use_market_index = use_market_index
+        self.use_quote_signal = use_quote_signal
+        self.use_day_of_week = use_day_of_week
         self.weight_medians_by_equipment: dict[object, float] | None = None
         self.weight_global_median: float | None = None
         self.market_index_global_median: float | None = None
 
     def fit(self, train_df: pd.DataFrame) -> FeatureBuilder:
         """Learn imputation medians on training data only to prevent validation leakage."""
-        check_schema(train_df, ["equipment", "weight", "market_index"])
+        required_columns = ["equipment", "weight"]
+        if self.use_market_index:
+            required_columns.append("market_index")
+        check_schema(train_df, required_columns)
         self._validate_equipment(train_df["equipment"])
 
         weights = pd.to_numeric(train_df["weight"], errors="raise").astype(float)
@@ -64,39 +76,53 @@ class FeatureBuilder:
             absolute_weights.groupby(train_df["equipment"]).median().dropna().to_dict()
         )
 
-        market_index = pd.to_numeric(train_df["market_index"], errors="raise").astype(float)
-        market_values = market_index.to_numpy(dtype=float, na_value=np.nan)
-        if np.isinf(market_values).any():
-            raise ValueError(
-                "market_index must contain only finite values or missing values"
-            )
-        global_market_median = market_index.median()
-        if pd.isna(global_market_median):
-            raise ValueError(
-                "Cannot fit market_index imputer without non-missing training values"
-            )
+        global_market_median = None
+        if self.use_market_index:
+            market_index = pd.to_numeric(
+                train_df["market_index"], errors="raise"
+            ).astype(float)
+            market_values = market_index.to_numpy(dtype=float, na_value=np.nan)
+            if np.isinf(market_values).any():
+                raise ValueError(
+                    "market_index must contain only finite values or missing values"
+                )
+            global_market_median = market_index.median()
+            if pd.isna(global_market_median):
+                raise ValueError(
+                    "Cannot fit market_index imputer without non-missing training values"
+                )
 
         self.weight_medians_by_equipment = {
             equipment: float(median) for equipment, median in weight_medians.items()
         }
         self.weight_global_median = float(global_weight_median)
-        self.market_index_global_median = float(global_market_median)
+        self.market_index_global_median = (
+            float(global_market_median) if global_market_median is not None else None
+        )
         return self
 
     def transform(self, df: pd.DataFrame) -> pd.DataFrame:
-        """Build ordered features with same-date market imputation to preserve local conditions.
+        """Build fixed-order features; same-date market medians preserve local conditions.
 
-        Columns are weight flags and value, market-index flag and value, distance,
-        log_distance, equipment, and day_of_week; coordinate fields and
-        haversine_miles are appended when coordinates are enabled.
+        Order: weight flags/value, enabled market-index and quote features,
+        distance/log_distance, equipment, enabled day_of_week, then enabled
+        coordinate and haversine features.
         """
-        self._fitted_medians()
-        if "market_index" not in df.columns:
-            raise ValueError(
-                "Missing required column 'market_index'; this feature path requires "
-                "market_index and does not handle December inputs"
-            )
-        required_columns = ["equipment", "weight", "market_index", "distance", "date"]
+        weight_medians, global_weight_median, global_market_median = (
+            self._fitted_medians()
+        )
+        required_columns = ["equipment", "weight", "distance", "date"]
+        if self.use_market_index:
+            if global_market_median is None:
+                raise RuntimeError("Market-index median was not learned during fit")
+            if "market_index" not in df.columns:
+                raise ValueError(
+                    "Missing required column 'market_index'; market-index features "
+                    "are enabled"
+                )
+            required_columns.append("market_index")
+        if self.use_quote_signal:
+            required_columns.append("quote_signal")
         if self.use_coordinates:
             required_columns.extend(_COORDINATE_COLUMNS)
         check_schema(df, required_columns)
@@ -111,85 +137,90 @@ class FeatureBuilder:
         weight_values = weights.to_numpy(dtype=float, na_value=np.nan)
         if np.isinf(weight_values).any():
             raise ValueError("weight must contain only finite values or missing values")
-        weight_missing = weights.isna().to_numpy()
-        weight_was_negative = weights.lt(0).fillna(False).to_numpy(dtype=bool)
         absolute_weights = weights.abs()
-        weight_at_cap = absolute_weights.eq(WEIGHT_CAP).fillna(False).to_numpy(dtype=bool)
-        weight_medians, global_weight_median, global_market_median = self._fitted_medians()
         filled_weights = absolute_weights.fillna(
             df["equipment"].map(weight_medians)
         ).fillna(global_weight_median)
-
-        market_index = pd.to_numeric(df["market_index"], errors="raise").astype(float)
-        market_values = market_index.to_numpy(dtype=float, na_value=np.nan)
-        if np.isinf(market_values).any():
-            raise ValueError(
-                "market_index must contain only finite values or missing values"
-            )
-        market_missing = market_index.isna().to_numpy()
-        daily_medians = (
-            pd.DataFrame(
-                {"date": dates.to_numpy(), "market_index": market_values}
-            )
-            .groupby("date", sort=True)["market_index"]
-            .median()
-            .dropna()
-        )
-        same_date_values = dates.map(daily_medians).to_numpy(dtype=float, na_value=np.nan)
-        earlier_values = np.full(len(df), np.nan, dtype=float)
-        if not daily_medians.empty:
-            daily_dates = pd.DatetimeIndex(daily_medians.index)
-            row_dates = pd.DatetimeIndex(dates.to_numpy())
-            positions = daily_dates.searchsorted(row_dates, side="left") - 1
-            has_earlier_date = positions >= 0
-            earlier_values[has_earlier_date] = daily_medians.to_numpy()[
-                positions[has_earlier_date]
-            ]
-        filled_market = market_values.copy()
-        needs_fill = np.isnan(filled_market)
-        fill_same_date = needs_fill & np.isfinite(same_date_values)
-        filled_market[fill_same_date] = same_date_values[fill_same_date]
-        needs_fill = np.isnan(filled_market)
-        fill_earlier = needs_fill & np.isfinite(earlier_values)
-        filled_market[fill_earlier] = earlier_values[fill_earlier]
-        filled_market[np.isnan(filled_market)] = global_market_median
-
-        distance = pd.to_numeric(df["distance"], errors="raise").to_numpy(dtype=float)
-        if not np.isfinite(distance).all() or (distance <= 0).any():
-            raise ValueError("distance must contain finite values greater than zero")
-
-        equipment = pd.Series(
-            pd.Categorical(df["equipment"], categories=_EQUIPMENT_CATEGORIES),
-            index=df.index,
-            name="equipment",
-        )
-        features = pd.DataFrame(
-            {
-                "weight_was_negative": weight_was_negative,
-                "weight_at_cap": weight_at_cap,
-                "weight_missing": weight_missing,
-                "weight": filled_weights.to_numpy(dtype=float),
-                "market_index_missing": market_missing,
-                "market_index": filled_market,
-                "distance": distance,
-                "log_distance": np.log(distance),
-                "equipment": equipment,
-                "day_of_week": dates.dt.dayofweek.to_numpy(dtype=np.int8),
-            },
-            index=df.index,
-        )
+        feature_data: dict[str, object] = {
+            "weight_was_negative": weights.lt(0).fillna(False).to_numpy(dtype=bool),
+            "weight_at_cap": absolute_weights.eq(WEIGHT_CAP)
+            .fillna(False)
+            .to_numpy(dtype=bool),
+            "weight_missing": weights.isna().to_numpy(),
+            "weight": filled_weights.to_numpy(dtype=float),
+        }
         feature_columns = [
             "weight_was_negative",
             "weight_at_cap",
             "weight_missing",
             "weight",
-            "market_index_missing",
-            "market_index",
-            "distance",
-            "log_distance",
-            "equipment",
-            "day_of_week",
         ]
+
+        if self.use_market_index:
+            market_index = pd.to_numeric(
+                df["market_index"], errors="raise"
+            ).astype(float)
+            market_values = market_index.to_numpy(dtype=float, na_value=np.nan)
+            if np.isinf(market_values).any():
+                raise ValueError(
+                    "market_index must contain only finite values or missing values"
+                )
+            daily_medians = (
+                pd.DataFrame(
+                    {"date": dates.to_numpy(), "market_index": market_values}
+                )
+                .groupby("date", sort=True)["market_index"]
+                .median()
+                .dropna()
+            )
+            same_date_values = dates.map(daily_medians).to_numpy(
+                dtype=float, na_value=np.nan
+            )
+            earlier_values = np.full(len(df), np.nan, dtype=float)
+            if not daily_medians.empty:
+                daily_dates = pd.DatetimeIndex(daily_medians.index)
+                row_dates = pd.DatetimeIndex(dates.to_numpy())
+                positions = daily_dates.searchsorted(row_dates, side="left") - 1
+                has_earlier_date = positions >= 0
+                earlier_values[has_earlier_date] = daily_medians.to_numpy()[
+                    positions[has_earlier_date]
+                ]
+            filled_market = market_values.copy()
+            needs_fill = np.isnan(filled_market)
+            fill_same_date = needs_fill & np.isfinite(same_date_values)
+            filled_market[fill_same_date] = same_date_values[fill_same_date]
+            needs_fill = np.isnan(filled_market)
+            fill_earlier = needs_fill & np.isfinite(earlier_values)
+            filled_market[fill_earlier] = earlier_values[fill_earlier]
+            filled_market[np.isnan(filled_market)] = global_market_median
+            feature_data["market_index_missing"] = market_index.isna().to_numpy()
+            feature_data["market_index"] = filled_market
+            feature_columns.extend(["market_index_missing", "market_index"])
+
+        if self.use_quote_signal:
+            quote_signal = pd.to_numeric(
+                df["quote_signal"], errors="raise"
+            ).to_numpy(dtype=float, na_value=np.nan)
+            if not np.isfinite(quote_signal).all():
+                raise ValueError("quote_signal must contain only finite non-missing values")
+            feature_data["quote_signal"] = quote_signal
+            feature_columns.append("quote_signal")
+
+        distance = pd.to_numeric(df["distance"], errors="raise").to_numpy(dtype=float)
+        if not np.isfinite(distance).all() or (distance <= 0).any():
+            raise ValueError("distance must contain finite values greater than zero")
+        feature_data["distance"] = distance
+        feature_data["log_distance"] = np.log(distance)
+        feature_columns.extend(["distance", "log_distance"])
+        feature_data["equipment"] = pd.Series(
+            pd.Categorical(df["equipment"], categories=_EQUIPMENT_CATEGORIES),
+            index=df.index,
+            name="equipment",
+        )
+        feature_columns.append("equipment")
+        if self.use_day_of_week:
+            feature_data["day_of_week"] = dates.dt.dayofweek.to_numpy(dtype=np.int8)
+            feature_columns.append("day_of_week")
 
         if self.use_coordinates:
             coordinate_values: dict[str, np.ndarray] = {}
@@ -207,27 +238,18 @@ class FeatureBuilder:
             ):
                 raise ValueError("coordinates must be valid latitude/longitude values")
 
-            features["pickup_lat"] = coordinate_values["pickup_lat"]
-            features["pickup_lon"] = coordinate_values["pickup_lon"]
-            features["delivery_lat"] = coordinate_values["delivery_lat"]
-            features["delivery_lon"] = coordinate_values["delivery_lon"]
-            features["haversine_miles"] = haversine_miles(
+            feature_data.update(coordinate_values)
+            feature_data["haversine_miles"] = haversine_miles(
                 coordinate_values["pickup_lat"],
                 coordinate_values["pickup_lon"],
                 coordinate_values["delivery_lat"],
                 coordinate_values["delivery_lon"],
             )
             feature_columns.extend(
-                [
-                    "pickup_lat",
-                    "pickup_lon",
-                    "delivery_lat",
-                    "delivery_lon",
-                    "haversine_miles",
-                ]
+                [*_COORDINATE_COLUMNS, "haversine_miles"]
             )
 
-        features = features.loc[:, feature_columns]
+        features = pd.DataFrame(feature_data, index=df.index).loc[:, feature_columns]
         if features.isna().any().any():
             raise ValueError("Feature transformation produced missing values")
         numeric_features = features.select_dtypes(include=np.number)
@@ -242,12 +264,14 @@ class FeatureBuilder:
             values = equipment.loc[unknown].drop_duplicates().tolist()
             raise ValueError(f"Unknown or missing equipment values: {values}")
 
-    def _fitted_medians(self) -> tuple[dict[object, float], float, float]:
+    def _fitted_medians(
+        self,
+    ) -> tuple[dict[object, float], float, float | None]:
         """Return fitted medians or raise when fit has not completed."""
         if (
             self.weight_medians_by_equipment is None
             or self.weight_global_median is None
-            or self.market_index_global_median is None
+            or (self.use_market_index and self.market_index_global_median is None)
         ):
             raise RuntimeError("FeatureBuilder must be fitted before calling transform")
         return (

@@ -7,11 +7,12 @@ import pandas as pd
 from lightgbm import LGBMRegressor
 
 from src.cleaning import NoiseFlagger
-from src.config import SEED
+from src.config import FEATURE_PRESETS, SEED
 from src.data import check_schema
 from src.features import FeatureBuilder
 
 NoiseTreatment = Literal["all_l2", "drop_flagged", "all_huber"]
+FeaturePreset = Literal["original", "final"]
 
 
 def _distance_values(df: pd.DataFrame) -> np.ndarray:
@@ -61,14 +62,21 @@ class LGBMRateModel:
         noise_treatment: NoiseTreatment,
         params: dict[str, object] | None = None,
         random_state: int = SEED,
+        feature_options: dict[str, object] | None = None,
+        feature_preset: FeaturePreset = "original",
     ) -> None:
         if noise_treatment not in ("all_l2", "drop_flagged", "all_huber"):
             raise ValueError(
                 "noise_treatment must be 'all_l2', 'drop_flagged', or 'all_huber'"
             )
+        if feature_preset not in ("original", "final"):
+            raise ValueError("feature_preset must be 'original' or 'final'")
         self.noise_treatment = noise_treatment
         self.params = dict(params or {})
         self.random_state = random_state
+        self.feature_preset = feature_preset
+        self.feature_options = dict(FEATURE_PRESETS[feature_preset])
+        self.feature_options.update(feature_options or {})
         self._feature_builder: FeatureBuilder | None = None
         self._model: LGBMRegressor | None = None
         self._flagger: NoiseFlagger | None = None
@@ -84,7 +92,7 @@ class LGBMRateModel:
             raise ValueError("posted_rate must contain finite values greater than zero")
         log_rate_per_mile = np.log(posted_rate) - np.log(distance)
 
-        feature_builder = FeatureBuilder().fit(train_df)
+        feature_builder = FeatureBuilder(**self.feature_options).fit(train_df)
         features = feature_builder.transform(train_df)
         fit_positions = np.arange(len(train_df))
         flagger: NoiseFlagger | None = None

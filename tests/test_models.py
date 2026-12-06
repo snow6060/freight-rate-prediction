@@ -56,6 +56,14 @@ def test_lgbm_rate_model_predicts_dollars_and_reports_gain(
     objective,
 ):
     train = _training_frame()
+    feature_options = None
+    if treatment == "all_l2":
+        feature_options = {
+            "use_market_index": False,
+            "use_quote_signal": True,
+            "use_day_of_week": False,
+            "use_coordinates": False,
+        }
     model = LGBMRateModel(
         treatment,
         params={
@@ -65,6 +73,7 @@ def test_lgbm_rate_model_predicts_dollars_and_reports_gain(
             "n_jobs": 1,
             "learning_rate": 0.1,
         },
+        feature_options=feature_options,
     )
 
     assert model.fit(train) is model
@@ -78,6 +87,9 @@ def test_lgbm_rate_model_predicts_dollars_and_reports_gain(
     assert importance["feature"].is_unique
     assert model._model.booster_.params["objective"] == objective
     assert model._model.get_params()["learning_rate"] == 0.1
+    if treatment == "all_l2":
+        assert "quote_signal" in model._model.booster_.feature_name()
+        assert "market_index" not in model._model.booster_.feature_name()
     if treatment == "all_huber":
         assert model._model.booster_.params["alpha"] == 0.15
 
@@ -85,3 +97,21 @@ def test_lgbm_rate_model_predicts_dollars_and_reports_gain(
 def test_lgbm_rate_model_rejects_unknown_noise_treatment():
     with pytest.raises(ValueError, match="noise_treatment"):
         LGBMRateModel("unknown")
+
+
+def test_lgbm_rate_model_exposes_original_and_final_feature_presets():
+    original = LGBMRateModel("drop_flagged")
+    final = LGBMRateModel("drop_flagged", feature_preset="final")
+
+    assert original.feature_options == {
+        "use_market_index": True,
+        "use_quote_signal": False,
+        "use_coordinates": True,
+        "use_day_of_week": True,
+    }
+    assert final.feature_options == {
+        "use_market_index": False,
+        "use_quote_signal": False,
+        "use_coordinates": True,
+        "use_day_of_week": True,
+    }

@@ -21,3 +21,18 @@ DECEMBER_FIXED_INPUTS = {
 }
 
 FOLD_CUTOFFS = ["2025-04-30", "2025-06-30", "2025-08-31"]
+
+FEATURE_PRESETS = {
+    "original": {
+        "use_market_index": True,
+        "use_quote_signal": False,
+        "use_coordinates": True,
+        "use_day_of_week": True,
+    },
+    "final": {
+        "use_market_index": False,
+        "use_quote_signal": False,
+        "use_coordinates": True,
+        "use_day_of_week": True,
+    },
+}
