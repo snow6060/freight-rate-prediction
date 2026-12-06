@@ -71,6 +71,35 @@ def test_noise_flagger_handles_distances_outside_training_range():
     assert flags.tolist() == ["ok", "ok"]
 
 
+def test_expected_rate_per_mile_uses_fitted_medians_and_preserves_index():
+    frame = _noise_training_frame()
+    frame.index = range(100, 200)
+    flagger = NoiseFlagger().fit(frame)
+
+    expected = flagger.expected_rate_per_mile(frame)
+
+    assert expected.index.equals(frame.index)
+    assert expected.name == "expected_rate_per_mile"
+    assert expected.eq(2.0).all()
+
+
+def test_expected_rate_per_mile_uses_equipment_fallback_for_empty_bin():
+    distances = np.arange(1.0, 101.0)
+    training = pd.DataFrame(
+        {
+            "equipment": ["Dry Van"] * len(distances) + ["Reefer"],
+            "distance": np.append(distances, 1.0),
+            "posted_rate": np.append(distances * 2.0, 3.0),
+        }
+    )
+    flagger = NoiseFlagger().fit(training)
+    query = pd.DataFrame({"equipment": ["Reefer"], "distance": [100.0]})
+
+    expected = flagger.expected_rate_per_mile(query)
+
+    assert expected.tolist() == [3.0]
+
+
 def test_transform_does_not_change_fitted_state():
     flagger = NoiseFlagger().fit(_noise_training_frame())
     edges_before = flagger._distance_edges.copy()
