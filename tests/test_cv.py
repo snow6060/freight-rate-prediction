@@ -1,0 +1,115 @@
+import numpy as np
+import pandas as pd
+
+import src.cv as cv
+
+
+class _ConstantModel:
+    def __init__(self, fitted_lengths=None):
+        self.fitted_lengths = fitted_lengths
+
+    def fit(self, train_df):
+        if self.fitted_lengths is not None:
+            self.fitted_lengths.append(len(train_df))
+        return self
+
+    def predict(self, df):
+        return np.full(len(df), 200.0)
+
+
+def _labeled_frame(row_count=20):
+    posted_rate = np.full(row_count, 200.0)
+    if row_count >= 11:
+        posted_rate[9:11] = [800.0, 40.0]
+    return pd.DataFrame(
+        {
+            "equipment": ["Dry Van"] * row_count,
+            "distance": [100.0] * row_count,
+            "posted_rate": posted_rate,
+        }
+    )
+
+
+def _daily_frame():
+    dates = pd.date_range("2025-01-01", "2025-10-31", freq="D")
+    return pd.DataFrame(
+        {
+            "date": dates,
+            "pickup": ["A"] * len(dates),
+            "delivery": ["B"] * len(dates),
+            "equipment": ["Dry Van"] * len(dates),
+            "distance": [100.0] * len(dates),
+            "posted_rate": [200.0] * len(dates),
+        }
+    )
+
+
+def _city_frame():
+    dates = pd.date_range("2025-01-01", "2025-10-31", freq="D")
+    cities = [f"City {number}" for number in range(8)]
+    lanes = [(cities[i], cities[j]) for i in range(8) for j in range(i + 1, 8)]
+    return pd.DataFrame(
+        [
+            {
+                "date": date,
+                "pickup": pickup,
+                "delivery": delivery,
+                "equipment": "Dry Van",
+                "distance": 100.0,
+                "posted_rate": 200.0,
+            }
+            for date in dates
+            for pickup, delivery in lanes
+        ]
+    )
+
+
+def test_evaluate_model_fits_fresh_models_and_uses_train_flagger_for_clean_rows():
+    frame = _labeled_frame()
+    fitted_lengths = []
+
+    def make_model():
+        return _ConstantModel(fitted_lengths)
+
+    folds = [
+        (frame.index[:8], frame.index[8:12]),
+        (frame.index[:12], frame.index[12:]),
+    ]
+    results = cv.evaluate_model(make_model, frame, folds)
+
+    assert fitted_lengths == [8, 12]
+    assert results["n_train"].tolist() == [8, 12]
+    assert results["n_test"].tolist() == [4, 8]
+    assert results["clean_mae"].tolist() == [0.0, 0.0]
+
+
+def test_run_matrix_writes_long_results_and_prints_summary(tmp_path, monkeypatch):
+    monkeypatch.setattr(cv, "OUTPUT_DIR", tmp_path)
+    monkeypatch.setattr(cv, "_model_factory", lambda _: _ConstantModel)
+
+    results = cv.run_matrix(_daily_frame())
+
+    assert len(results) == 12
+    assert results["model"].nunique() == 4
+    assert (tmp_path / "cv_results.csv").is_file()
+    assert pd.read_csv(tmp_path / "cv_results.csv").shape[0] == 12
+
+
+def test_city_holdout_writes_results_and_leakage_demo_returns_both_splits(
+    tmp_path,
+    monkeypatch,
+):
+    monkeypatch.setattr(cv, "OUTPUT_DIR", tmp_path)
+
+    city_results = cv.city_holdout_check(
+        _city_frame(),
+        _ConstantModel,
+        seeds=range(2),
+    )
+    leakage_results = cv.leakage_demo(_daily_frame(), _ConstantModel)
+
+    assert len(city_results) == 2
+    assert city_results["held_out_cities"].nunique() == 2
+    assert (tmp_path / "city_holdout_results.csv").is_file()
+    assert leakage_results["split"].tolist() == ["random", "last_time_fold"]
+    assert leakage_results["clean_mae"].tolist() == [0.0, 0.0]
