@@ -43,32 +43,18 @@ Input data is excluded from Git and from the Docker image.
 
 ## Run locally
 
-Run the time-fold model matrix and feature stability checks:
+Run the complete validation, prediction, and scoring workflow from the repository root:
 
 ```powershell
-python -m src.cv --matrix
-python -m src.cv --shift
-python -m src.cv --cities drop_flagged
-python -m src.cv --leakage drop_flagged
+python -m src.pipeline
 ```
 
-Generate both final prediction files. The model is refit on all development rows using
-the final feature preset. December inputs omit coordinates, so city coordinate medians
-are derived from the development data; the provided input file is not modified.
-
-```powershell
-python -m src.predict
-```
-
-This writes `validation_predictions.csv` and `december_predictions.csv` in the
-repository root. Validate them and create the December chart:
-
-```powershell
-python score.py --predictions validation_predictions.csv --december-predictions december_predictions.csv
-```
-
-The chart is written to `scorer_results/candidate_december.png`. Spotter calculates
-final validation metrics after submission.
+The pipeline runs the time-fold matrix, feature shift check, city holdout, leakage
+demonstration, and final prediction generation. It then invokes the unchanged
+`score.py` to validate the CSVs and create `scorer_results/candidate_december.png`.
+It stops immediately if any step fails. The final model is refit on all development
+rows using the final feature preset; December coordinates are derived from training
+data without modifying the input file.
 
 ## Validation summary
 
@@ -117,9 +103,4 @@ docker run --rm `
   --output-dir /app/artifacts/scorer_results
 ```
 
-Dagger is not configured in this repository; Docker is the supported container
-workflow.
 
-## Time log
-
-Task durations were not tracked, so no time estimates are reported here.
