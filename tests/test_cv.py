@@ -137,6 +137,39 @@ def test_model_factory_can_select_final_feature_preset():
     assert model.feature_options["use_quote_signal"] is False
 
 
+def test_trailing_rate_check_evaluates_both_presets_and_writes_results(
+    tmp_path,
+    monkeypatch,
+):
+    captured_options = []
+
+    class _TrailingModel(_ConstantModel):
+        def __init__(
+            self,
+            noise_treatment,
+            feature_preset,
+            feature_options=None,
+        ):
+            super().__init__()
+            captured_options.append(
+                (noise_treatment, feature_preset, feature_options)
+            )
+
+    monkeypatch.setattr(cv, "OUTPUT_DIR", tmp_path)
+    monkeypatch.setattr(cv, "LGBMRateModel", _TrailingModel)
+
+    results = cv.run_trailing_rate_check(_daily_frame())
+
+    assert len(results) == 9
+    assert set(results["model"]) == {"baseline", "final", "final_trailing90"}
+    assert captured_options == [
+        ("drop_flagged", "final", None)
+    ] * 3 + [
+        ("drop_flagged", "final", {"use_trailing_rate": True})
+    ] * 3
+    assert (tmp_path / "trailing_rate_results.csv").is_file()
+
+
 def test_city_holdout_writes_results_and_leakage_demo_returns_both_splits(
     tmp_path,
     monkeypatch,

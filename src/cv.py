@@ -259,6 +259,53 @@ def leakage_demo(df: pd.DataFrame, model_factory: ModelFactory) -> pd.DataFrame:
     return results
 
 
+def run_trailing_rate_check(df: pd.DataFrame) -> pd.DataFrame:
+    """Compare the final preset with and without a past-only trailing rate feature."""
+    folds = time_folds(df)
+    model_specs: list[tuple[str, ModelFactory]] = [
+        ("baseline", BaselineModel),
+        ("final", _model_factory("drop_flagged", "final")),
+        (
+            "final_trailing90",
+            lambda: LGBMRateModel(
+                "drop_flagged",
+                feature_preset="final",
+                feature_options={"use_trailing_rate": True},
+            ),
+        ),
+    ]
+    rows = []
+    for model_name, factory in model_specs:
+        for fold_number, (train_idx, test_idx) in enumerate(folds, start=1):
+            logger.info(
+                "Evaluating %s on trailing-rate fold %d", model_name, fold_number
+            )
+            metrics = _evaluate_split(
+                factory, df, train_idx, test_idx, include_bias=True
+            )
+            rows.append(
+                {
+                    "model": model_name,
+                    "fold": fold_number,
+                    "n_train": len(train_idx),
+                    "n_test": len(test_idx),
+                    **metrics,
+                }
+            )
+    results = pd.DataFrame(rows)
+    _write_results(results, "trailing_rate_results.csv")
+    print(
+        _fold_table(results, "clean_mae")
+        .join(
+            results.groupby("model", sort=False).agg(
+                **{"mean clean_mae": ("clean_mae", "mean")}
+            )
+        )
+        .to_string()
+    )
+    return results
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="Run freight-rate model validation.")
     modes = parser.add_mutually_exclusive_group(required=True)
@@ -267,6 +314,11 @@ def main() -> None:
     modes.add_argument("--shift", action="store_true", help="Compare train and validation features.")
     modes.add_argument("--cities", choices=MODEL_NAMES, help="Run seeded city holdout validation.")
     modes.add_argument("--leakage", choices=MODEL_NAMES, help="Compare random and time splits.")
+    modes.add_argument(
+        "--trailing-rate",
+        action="store_true",
+        help="Evaluate a past-only trailing rate feature on the time folds.",
+    )
     args = parser.parse_args()
 
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
@@ -279,6 +331,8 @@ def main() -> None:
         run_shift_check(train_df, load_validation())
     elif args.cities:
         city_holdout_check(train_df, _model_factory(args.cities, "final"))
+    elif args.trailing_rate:
+        run_trailing_rate_check(train_df)
     else:
         leakage_demo(train_df, _model_factory(args.leakage, "final"))
 

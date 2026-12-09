@@ -3,7 +3,7 @@ from __future__ import annotations
 import numpy as np
 import pandas as pd
 
-from src.config import WEIGHT_CAP
+from src.config import N_DISTANCE_BINS, TRAILING_RATE_WINDOW_DAYS, WEIGHT_CAP
 from src.data import check_schema
 
 _EQUIPMENT_CATEGORIES = ["Dry Van", "Flatbed", "Reefer"]
@@ -47,20 +47,32 @@ class FeatureBuilder:
         use_market_index: bool = True,
         use_quote_signal: bool = False,
         use_day_of_week: bool = True,
+        use_trailing_rate: bool = False,
     ) -> None:
         self.use_coordinates = use_coordinates
         self.use_market_index = use_market_index
         self.use_quote_signal = use_quote_signal
         self.use_day_of_week = use_day_of_week
+        self.use_trailing_rate = use_trailing_rate
         self.weight_medians_by_equipment: dict[object, float] | None = None
         self.weight_global_median: float | None = None
         self.market_index_global_median: float | None = None
+        self._trailing_distance_edges: np.ndarray | None = None
+        self._trailing_rate_history: dict[
+            tuple[object, object], tuple[np.ndarray, np.ndarray]
+        ] | None = None
+        self._trailing_equipment_history: dict[
+            object, tuple[np.ndarray, np.ndarray]
+        ] | None = None
+        self._trailing_global_history: tuple[np.ndarray, np.ndarray] | None = None
 
     def fit(self, train_df: pd.DataFrame) -> FeatureBuilder:
         """Learn imputation medians on training data only to prevent validation leakage."""
         required_columns = ["equipment", "weight"]
         if self.use_market_index:
             required_columns.append("market_index")
+        if self.use_trailing_rate:
+            required_columns.extend(["date", "distance", "posted_rate"])
         check_schema(train_df, required_columns)
         self._validate_equipment(train_df["equipment"])
 
@@ -99,14 +111,16 @@ class FeatureBuilder:
         self.market_index_global_median = (
             float(global_market_median) if global_market_median is not None else None
         )
+        if self.use_trailing_rate:
+            self._fit_trailing_rate_history(train_df)
         return self
 
     def transform(self, df: pd.DataFrame) -> pd.DataFrame:
-        """Build fixed-order features; same-date market medians preserve local conditions.
+        """Build fixed-order features from training-only imputers and historical rates.
 
         Order: weight flags/value, enabled market-index and quote features,
-        distance/log_distance, equipment, enabled day_of_week, then enabled
-        coordinate and haversine features.
+        distance/log_distance, optional trailing rate, equipment, enabled
+        day_of_week, then enabled coordinate and haversine features.
         """
         weight_medians, global_weight_median, global_market_median = (
             self._fitted_medians()
@@ -212,6 +226,15 @@ class FeatureBuilder:
         feature_data["distance"] = distance
         feature_data["log_distance"] = np.log(distance)
         feature_columns.extend(["distance", "log_distance"])
+        if self.use_trailing_rate:
+            trailing_log_rate, trailing_missing = self._trailing_rate_features(
+                df, dates, distance
+            )
+            feature_data["trailing_log_rate_per_mile"] = trailing_log_rate
+            feature_data["trailing_rate_missing"] = trailing_missing
+            feature_columns.extend(
+                ["trailing_log_rate_per_mile", "trailing_rate_missing"]
+            )
         feature_data["equipment"] = pd.Series(
             pd.Categorical(df["equipment"], categories=_EQUIPMENT_CATEGORIES),
             index=df.index,
@@ -256,6 +279,151 @@ class FeatureBuilder:
         if not np.isfinite(numeric_features.to_numpy(dtype=float)).all():
             raise ValueError("Feature transformation produced non-finite values")
         return features
+
+    def _fit_trailing_rate_history(self, train_df: pd.DataFrame) -> None:
+        """Store daily rate medians by fitted distance band and equipment."""
+        dates = pd.to_datetime(train_df["date"], errors="raise").dt.normalize()
+        if dates.isna().any():
+            raise ValueError("date must not contain missing values")
+        distance = pd.to_numeric(train_df["distance"], errors="raise").to_numpy(
+            dtype=float
+        )
+        posted_rate = pd.to_numeric(
+            train_df["posted_rate"], errors="raise"
+        ).to_numpy(dtype=float)
+        if not np.isfinite(distance).all() or (distance <= 0).any():
+            raise ValueError("distance must contain finite values greater than zero")
+        if not np.isfinite(posted_rate).all() or (posted_rate <= 0).any():
+            raise ValueError("posted_rate must contain finite values greater than zero")
+
+        _, edges = pd.qcut(
+            pd.Series(distance),
+            q=N_DISTANCE_BINS,
+            retbins=True,
+            duplicates="drop",
+        )
+        edges = np.asarray(edges, dtype=float)
+        if len(edges) == 1:
+            edges = np.array([-np.inf, np.inf])
+        else:
+            edges[0], edges[-1] = -np.inf, np.inf
+        distance_bins = pd.cut(distance, bins=edges, include_lowest=True)
+
+        rates = pd.DataFrame(
+            {
+                "date": dates.to_numpy(),
+                "equipment": train_df["equipment"].to_numpy(),
+                "distance_bin": distance_bins,
+                "rate_per_mile": posted_rate / distance,
+            }
+        )
+        daily_band = rates.groupby(
+            ["date", "equipment", "distance_bin"], observed=True, sort=True
+        )["rate_per_mile"].median()
+        daily_equipment = rates.groupby(
+            ["date", "equipment"], observed=True, sort=True
+        )["rate_per_mile"].median()
+        daily_global = rates.groupby("date", sort=True)["rate_per_mile"].median()
+
+        self._trailing_distance_edges = edges
+        self._trailing_rate_history = {
+            key: self._history_arrays(group)
+            for key, group in daily_band.groupby(
+                level=[1, 2], sort=False, observed=True
+            )
+        }
+        self._trailing_equipment_history = {
+            key: self._history_arrays(group)
+            for key, group in daily_equipment.groupby(
+                level=1, sort=False, observed=True
+            )
+        }
+        self._trailing_global_history = self._history_arrays(daily_global)
+
+    @staticmethod
+    def _history_arrays(
+        values: pd.Series,
+    ) -> tuple[np.ndarray, np.ndarray]:
+        dates = pd.DatetimeIndex(values.index.get_level_values(0))
+        return (
+            dates.to_numpy(dtype="datetime64[ns]").view(np.int64),
+            values.to_numpy(dtype=float),
+        )
+
+    def _trailing_rate_features(
+        self,
+        df: pd.DataFrame,
+        dates: pd.Series,
+        distance: np.ndarray,
+    ) -> tuple[np.ndarray, np.ndarray]:
+        if (
+            self._trailing_distance_edges is None
+            or self._trailing_rate_history is None
+            or self._trailing_equipment_history is None
+            or self._trailing_global_history is None
+        ):
+            raise RuntimeError("Trailing-rate history was not learned during fit")
+        distance_bins = pd.cut(
+            distance,
+            bins=self._trailing_distance_edges,
+            include_lowest=True,
+        )
+        row_dates = dates.to_numpy(dtype="datetime64[ns]").view(np.int64)
+        log_rates = np.zeros(len(df), dtype=float)
+        found_history = np.zeros(len(df), dtype=bool)
+
+        groups = pd.DataFrame(
+            {
+                "equipment": df["equipment"].to_numpy(),
+                "distance_bin": distance_bins,
+            },
+            index=pd.RangeIndex(len(df)),
+        )
+        for (equipment, distance_bin), indices in groups.groupby(
+            ["equipment", "distance_bin"], observed=True, sort=False
+        ).groups.items():
+            positions = indices.to_numpy(dtype=np.intp)
+            query_dates = row_dates[positions]
+            history = self._trailing_rate_history.get((equipment, distance_bin))
+            values = (
+                self._historical_medians(history, query_dates)
+                if history is not None
+                else np.full(len(positions), np.nan)
+            )
+            missing = ~np.isfinite(values)
+            if missing.any():
+                equipment_history = self._trailing_equipment_history.get(equipment)
+                values[missing] = self._historical_medians(
+                    equipment_history, query_dates[missing]
+                )
+            missing = ~np.isfinite(values)
+            if missing.any():
+                values[missing] = self._historical_medians(
+                    self._trailing_global_history, query_dates[missing]
+                )
+            has_history = np.isfinite(values)
+            log_rates[positions[has_history]] = np.log(values[has_history])
+            found_history[positions[has_history]] = True
+        return log_rates, ~found_history
+
+    @staticmethod
+    def _historical_medians(
+        history: tuple[np.ndarray, np.ndarray] | None,
+        query_dates: np.ndarray,
+    ) -> np.ndarray:
+        medians = np.full(len(query_dates), np.nan, dtype=float)
+        if history is None:
+            return medians
+        history_dates, history_values = history
+        window_ns = TRAILING_RATE_WINDOW_DAYS * 24 * 60 * 60 * 1_000_000_000
+        starts = np.searchsorted(
+            history_dates, query_dates - window_ns, side="left"
+        )
+        ends = np.searchsorted(history_dates, query_dates, side="left")
+        for position, (start, end) in enumerate(zip(starts, ends, strict=True)):
+            if start < end:
+                medians[position] = float(np.median(history_values[start:end]))
+        return medians
 
     @staticmethod
     def _validate_equipment(equipment: pd.Series) -> None:

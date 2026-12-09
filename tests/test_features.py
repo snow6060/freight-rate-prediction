@@ -240,6 +240,49 @@ def test_quote_signal_must_be_present_and_finite():
         FeatureBuilder(use_quote_signal=True).fit(_training_frame()).transform(frame)
 
 
+def test_trailing_rate_feature_uses_only_prior_dates_and_falls_back_in_order():
+    train = pd.DataFrame(
+        {
+            "equipment": ["Dry Van"] * 3,
+            "weight": [30_000.0] * 3,
+            "date": pd.to_datetime(
+                ["2025-01-01", "2025-01-02", "2025-01-03"]
+            ),
+            "distance": [100.0] * 3,
+            "posted_rate": [200.0, 400.0, 600.0],
+        }
+    )
+    builder = FeatureBuilder(
+        use_coordinates=False,
+        use_market_index=False,
+        use_day_of_week=False,
+        use_trailing_rate=True,
+    ).fit(train)
+
+    training_features = builder.transform(train)
+    queries = pd.DataFrame(
+        {
+            "equipment": ["Dry Van", "Dry Van"],
+            "weight": [30_000.0] * 2,
+            "date": pd.to_datetime(["2025-01-02", "2025-01-04"]),
+            "distance": [100.0] * 2,
+        },
+        index=[7, 7],
+    )
+    query_features = builder.transform(queries)
+
+    assert training_features["trailing_rate_missing"].tolist() == [True, False, False]
+    np.testing.assert_allclose(
+        training_features["trailing_log_rate_per_mile"].iloc[1:],
+        np.log([2.0, 3.0]),
+    )
+    np.testing.assert_allclose(
+        query_features["trailing_log_rate_per_mile"], np.log([2.0, 4.0])
+    )
+    assert not query_features["trailing_rate_missing"].any()
+    assert query_features.index.tolist() == [7, 7]
+
+
 def test_transform_requires_market_index_and_known_equipment():
     builder = FeatureBuilder(use_coordinates=False).fit(_training_frame())
     frame = _transform_frame().drop(columns=["market_index"])
