@@ -44,16 +44,13 @@ Input data is excluded from Git and from the Docker image.
 
 ## Run locally
 
-From the repository root, create and activate the virtual environment, install the
-dependencies, then run the complete validation, prediction, and scoring workflow.
-Create the environment once per checkout; activate it again in each new PowerShell
-session.
+After completing setup above, activate the environment in the current PowerShell
+session and run the complete workflow from the repository root. Create the
+environment and install dependencies once per checkout; activate it again in each
+new session.
 
 ```powershell
-py -3.12 -m venv .venv
 .\.venv\Scripts\Activate.ps1
-python -m pip install --upgrade pip
-python -m pip install -r requirements-dev.txt
 python -m src.pipeline
 ```
 
