@@ -25,5 +25,6 @@ outputs/*
 # Local environment variables
 .env
 
-# Keep final report PDFs tracked
+# Keep final report documents tracked
 !reports/*.pdf
+!reports/*.docx
